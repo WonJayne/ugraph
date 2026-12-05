@@ -4,7 +4,7 @@ import json
 import warnings
 from functools import lru_cache
 from abc import ABC
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, ClassVar, Generic, Iterator, Literal, NewType, Type, TypeVar, get_args, get_origin
@@ -265,23 +265,24 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
     def debug_plot(self, file_name: Path | str | None = None, with_labels: bool = True, **kwargs: Any) -> None:
         debug_plot(self._underlying_digraph, with_labels, file_name, **kwargs)
 
-    def to_bytes(self) -> bytes:
+    def to_bytes(self, *, enc_hook: Callable[[Any], Any] | None = None) -> bytes:
         graph = self._underlying_digraph
         return msgspec.msgpack.encode(_GraphRecord(
             self.all_nodes, self.all_links, graph.get_edgelist(),
             {key: graph[key] for key in graph.attributes()},
             {key: graph.vs[key] for key in graph.vertex_attributes() if key != NODE_ATTRIBUTE_KEY},
             {key: graph.es[key] for key in graph.edge_attributes() if key != LINK_ATTRIBUTE_KEY},
-        ))
+        ), enc_hook=enc_hook)
 
     @classmethod
-    def from_bytes(cls: Type[Self], data: bytes) -> Self:
-        record = _decoder(cls).decode(data)
+    def from_bytes(cls: Type[Self], data: bytes, *, dec_hook: Callable[[type, Any], Any] | None = None) -> Self:
+        decoder = _decoder(cls) if dec_hook is None else msgspec.msgpack.Decoder(_record_type(cls), dec_hook=dec_hook)
+        record = decoder.decode(data)
         vertices, edges = record.vertices, record.edges
         for values, schema in ((record.attributes, cls.graph_attribute_types),
                                (vertices, cls.vertex_attribute_types), (edges, cls.edge_attribute_types)):
             for key in values.keys() & schema.keys():
-                values[key] = msgspec.convert(values[key], schema[key])
+                values[key] = msgspec.convert(values[key], schema[key], dec_hook=dec_hook)
         n, m = len(record.nodes), len(record.links)
         if len(record.topology) != m or any(len(col) != n for col in vertices.values()) or any(
             len(col) != m for col in edges.values()
@@ -294,12 +295,12 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
         return cls(igraph.Graph(n, record.topology, directed=True, graph_attrs=record.attributes,
                                 vertex_attrs=vertices, edge_attrs=edges))
 
-    def write(self, path: Path | str) -> None:
-        Path(path).write_bytes(self.to_bytes())
+    def write(self, path: Path | str, *, enc_hook: Callable[[Any], Any] | None = None) -> None:
+        Path(path).write_bytes(self.to_bytes(enc_hook=enc_hook))
 
     @classmethod
-    def read(cls: Type[Self], path: Path | str) -> Self:
-        return cls.from_bytes(Path(path).read_bytes())
+    def read(cls: Type[Self], path: Path | str, *, dec_hook: Callable[[type, Any], Any] | None = None) -> Self:
+        return cls.from_bytes(Path(path).read_bytes(), dec_hook=dec_hook)
 
     def write_json(self, path: Path | str) -> None:
         assert str(path).endswith(
@@ -325,7 +326,7 @@ class _GraphRecord(msgspec.Struct, Generic[NodeT, LinkT], array_like=True):
 
 
 @lru_cache(maxsize=None)
-def _decoder(cls: type) -> msgspec.msgpack.Decoder:
+def _record_type(cls: type) -> type:
     def resolve(base: type, bindings: dict) -> tuple | None:
         if base is ImmutableNetworkABC:
             return tuple(bindings.get(t, t) for t in (NodeT, LinkT))
@@ -341,7 +342,12 @@ def _decoder(cls: type) -> msgspec.msgpack.Decoder:
     types = resolve(cls, {})
     if types is None or any(isinstance(t, TypeVar) for t in types):
         raise TypeError(f"{cls.__name__} must declare concrete node and link types")
-    return msgspec.msgpack.Decoder(_GraphRecord[types])
+    return _GraphRecord[types]
+
+
+@lru_cache(maxsize=None)
+def _decoder(cls: type) -> msgspec.msgpack.Decoder:
+    return msgspec.msgpack.Decoder(_record_type(cls))
 
 
 class ImmutableNetworkEncoder(json.JSONEncoder):

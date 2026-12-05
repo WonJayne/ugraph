@@ -88,3 +88,19 @@ class TestUgraphSerializer(unittest.TestCase):
         self.assertEqual(loaded.node_ids, graph.node_ids)
         self.assertEqual(loaded.l_count, 0)
         self.assertEqual(loaded.underlying_digraph["locations"], [graph.all_nodes[0].coordinates])
+
+    def test_application_hooks(self):
+        from usage.minimal_example import ExampleNetwork, create_example_network
+
+        class Resource:
+            def __init__(self, value):
+                self.value = value
+
+        class Infrastructure(ExampleNetwork):
+            graph_attribute_types = {"resources": dict[str, Resource]}
+
+        graph = create_example_network()
+        graph.underlying_digraph["resources"] = {"r": Resource(7)}
+        data = graph.to_bytes(enc_hook=lambda resource: resource.value)
+        result = Infrastructure.from_bytes(data, dec_hook=lambda cls, value: cls(value))
+        self.assertEqual(result.underlying_digraph["resources"]["r"].value, 7)
