@@ -15,8 +15,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install '.[plotting]' lxml
-      - run: python -m unittest discover -s src/test_ugraph
+      - run: pip install . && python -c 'import ugraph'
+      - run: pip install '.[plotting]' lxml pytest
+      - run: python -m pytest -q src/test_ugraph
         env:
           PYTHONPATH: src
       - run: python benchmarks/persistence.py | tee -a "$GITHUB_STEP_SUMMARY"
