@@ -1,0 +1,25 @@
+name: Persistence verification
+on:
+  pull_request:
+    paths:
+      - 'src/ugraph/_abc/_immutablenetwork.py'
+      - 'benchmarks/persistence.py'
+jobs:
+  persistence:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install .
+      - run: python -m unittest discover -s src/test_ugraph -p test_serialisation.py
+        env:
+          PYTHONPATH: src
+      - run: python benchmarks/persistence.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          PYTHONPATH: src

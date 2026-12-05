@@ -1,4 +1,6 @@
 import json
+import math
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 
@@ -43,3 +45,28 @@ class TestUgraphSerializer(unittest.TestCase):
         self.assertEqual(graph.n_count, loaded.n_count)
         self.assertEqual(graph.all_nodes, loaded.all_nodes)
         self.assertEqual(graph.all_links, loaded.all_links)
+
+    def test_native_roundtrip(self):
+        graph = create_example_state_railway_network()
+        raw = graph.underlying_digraph
+        raw.add_edge(*raw.get_edgelist()[0], link=graph.all_links[0])
+        raw["limits"] = [float("inf"), -float("inf"), float("nan"), None]
+        raw.vs["rank"] = list(range(graph.n_count))
+        raw.es["cost"] = list(range(graph.l_count))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "network.msgpack"
+            graph.write(path)
+            loaded = StateNetwork.read(path)
+        self.assertEqual(graph.node_ids, loaded.node_ids)
+        self.assertEqual(graph.all_nodes, loaded.all_nodes)
+        self.assertEqual(graph.all_links, loaded.all_links)
+        self.assertIs(type(loaded.all_nodes[0].node_type), type(graph.all_nodes[0].node_type))
+        self.assertIs(type(loaded.all_links[0].link_type), type(graph.all_links[0].link_type))
+        restored = loaded.underlying_digraph
+        self.assertTrue(restored.is_directed())
+        self.assertEqual(raw.get_edgelist(), restored.get_edgelist())
+        self.assertEqual(raw.vs["rank"], restored.vs["rank"])
+        self.assertEqual(raw.es["cost"], restored.es["cost"])
+        pos, neg, nan, absent = restored["limits"]
+        self.assertEqual((pos, neg, absent), (math.inf, -math.inf, None))
+        self.assertTrue(math.isnan(nan))

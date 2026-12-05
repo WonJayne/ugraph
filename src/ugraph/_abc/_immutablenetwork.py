@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from functools import lru_cache
 from abc import ABC
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, is_dataclass
@@ -10,6 +11,7 @@ from types import UnionType
 from typing import Any, Generic, Iterator, Literal, NewType, Type, TypeVar, Union, get_args, get_origin, get_type_hints
 
 import igraph
+import msgspec
 
 from ._debug import debug_plot
 from ._link import EndNodeIdPair, LinkABC, LinkTypeT
@@ -261,6 +263,38 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
     def debug_plot(self, file_name: Path | str | None = None, with_labels: bool = True, **kwargs: Any) -> None:
         debug_plot(self._underlying_digraph, with_labels, file_name, **kwargs)
 
+    def to_bytes(self) -> bytes:
+        graph = self._underlying_digraph
+        return msgspec.msgpack.encode(_GraphRecord(
+            self.all_nodes, self.all_links, graph.get_edgelist(),
+            {key: graph[key] for key in graph.attributes()},
+            {key: graph.vs[key] for key in graph.vertex_attributes() if key != NODE_ATTRIBUTE_KEY},
+            {key: graph.es[key] for key in graph.edge_attributes() if key != LINK_ATTRIBUTE_KEY},
+        ))
+
+    @classmethod
+    def from_bytes(cls: Type[Self], data: bytes) -> Self:
+        record = _decoder(cls).decode(data)
+        vertices, edges = record.vertices, record.edges
+        n, m = len(record.nodes), len(record.links)
+        if len(record.topology) != m or any(len(col) != n for col in vertices.values()) or any(
+            len(col) != m for col in edges.values()
+        ):
+            raise ValueError("Inconsistent graph column lengths")
+        if any(min(pair) < 0 or max(pair) >= n for pair in record.topology):
+            raise ValueError("Edge endpoint outside vertex table")
+        vertices[NODE_ATTRIBUTE_KEY] = record.nodes
+        edges[LINK_ATTRIBUTE_KEY] = record.links
+        return cls(igraph.Graph(n, record.topology, directed=True, graph_attrs=record.attributes,
+                                vertex_attrs=vertices, edge_attrs=edges))
+
+    def write(self, path: Path | str) -> None:
+        Path(path).write_bytes(self.to_bytes())
+
+    @classmethod
+    def read(cls: Type[Self], path: Path | str) -> Self:
+        return cls.from_bytes(Path(path).read_bytes())
+
     def write_json(self, path: Path | str) -> None:
         assert str(path).endswith(
             f"{self.__class__.__name__}.json"
@@ -273,6 +307,35 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
         assert str(path).endswith(f"{cls.__name__}.json"), f"File name must end with {cls.__name__}.json"
         with open(path, "r") as file:
             return json.load(file, cls=ImmutableNetworkDecoder)
+
+
+class _GraphRecord(msgspec.Struct, Generic[NodeT, LinkT], array_like=True):
+    nodes: list[NodeT]
+    links: list[LinkT]
+    topology: list[tuple[int, int]]
+    attributes: dict[str, Any]
+    vertices: dict[str, list[Any]]
+    edges: dict[str, list[Any]]
+
+
+@lru_cache(maxsize=None)
+def _decoder(cls: type) -> msgspec.msgpack.Decoder:
+    def resolve(base: type, bindings: dict) -> tuple | None:
+        if base is ImmutableNetworkABC:
+            return tuple(bindings.get(t, t) for t in (NodeT, LinkT))
+        for parent in base.__dict__.get("__orig_bases__", base.__bases__):
+            origin = get_origin(parent) or parent
+            if isinstance(origin, type) and issubclass(origin, ImmutableNetworkABC):
+                args = [bindings.get(arg, arg) for arg in get_args(parent)]
+                result = resolve(origin, dict(zip(getattr(origin, "__parameters__", ()), args)))
+                if result is not None:
+                    return result
+        return None
+
+    types = resolve(cls, {})
+    if types is None or any(isinstance(t, TypeVar) for t in types):
+        raise TypeError(f"{cls.__name__} must declare concrete node and link types")
+    return msgspec.msgpack.Decoder(_GraphRecord[types])
 
 
 class ImmutableNetworkEncoder(json.JSONEncoder):
