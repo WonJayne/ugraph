@@ -77,11 +77,14 @@ class TestUgraphSerializer(unittest.TestCase):
 
         class TypedNetwork(ExampleNetwork):
             graph_attribute_types = {"locations": list[ThreeDCoordinates]}
+            vertex_attribute_types = {"position": list[ThreeDCoordinates]}
 
         graph = create_example_network()
         graph.delete_links([0])
         graph.underlying_digraph["locations"] = [graph.all_nodes[0].coordinates]
+        graph.underlying_digraph.vs["position"] = [node.coordinates for node in graph.all_nodes]
         loaded = TypedNetwork.from_bytes(graph.to_bytes())
+        self.assertEqual(loaded.underlying_digraph.vs["position"], graph.underlying_digraph.vs["position"])
         self.assertEqual(loaded.node_ids, graph.node_ids)
         self.assertEqual(loaded.l_count, 0)
         self.assertEqual(loaded.underlying_digraph["locations"], [graph.all_nodes[0].coordinates])

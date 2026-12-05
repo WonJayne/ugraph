@@ -37,6 +37,8 @@ assert LINK_ATTRIBUTE_KEY == "link"  # must be "link"
 @dataclass(init=False, frozen=True, eq=False)
 class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
     graph_attribute_types: ClassVar[dict[str, type]] = {}
+    vertex_attribute_types: ClassVar[dict[str, type]] = {}
+    edge_attribute_types: ClassVar[dict[str, type]] = {}
     _underlying_digraph: igraph.Graph
 
     def __init__(self, _underlying_digraph: igraph.Graph) -> None:
@@ -275,10 +277,11 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
     @classmethod
     def from_bytes(cls: Type[Self], data: bytes) -> Self:
         record = _decoder(cls).decode(data)
-        for key, annotation in cls.graph_attribute_types.items():
-            if key in record.attributes:
-                record.attributes[key] = msgspec.convert(record.attributes[key], annotation)
         vertices, edges = record.vertices, record.edges
+        for values, schema in ((record.attributes, cls.graph_attribute_types),
+                               (vertices, cls.vertex_attribute_types), (edges, cls.edge_attribute_types)):
+            for key in values.keys() & schema.keys():
+                values[key] = msgspec.convert(values[key], schema[key])
         n, m = len(record.nodes), len(record.links)
         if len(record.topology) != m or any(len(col) != n for col in vertices.values()) or any(
             len(col) != m for col in edges.values()

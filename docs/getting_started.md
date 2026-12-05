@@ -77,7 +77,7 @@ Use the concrete network class when reading. Node and link fields follow their d
 types. Extra igraph attributes use MessagePack values (arrays decode as lists).
 Declare extra typed graph attributes on the concrete class, e.g.
 `graph_attribute_types = {"resources": list[Resource]}`. These values are converted using
-their declared type on read. Schema-free vertex and edge columns use MessagePack values.
+their declared type on read. The equivalent `vertex_attribute_types` and `edge_attribute_types` declarations describe whole columns, e.g. `{"location": list[ThreeDCoordinates]}`.
 For a one-time migration of a trusted existing asset, use
 `EventActivityNetwork.read_json(old_path).write(new_path)`. Native reads always expect
 MessagePack, independently of the filename.
