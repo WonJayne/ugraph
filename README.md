@@ -21,7 +21,7 @@ validation and transformations; `ugraph` supplies the reusable typed graph machi
 - typed node, link, and network base classes;
 - directed graph construction, mutation, filtering, and component operations;
 - direct access to the underlying `igraph.Graph` for graph algorithms;
-- JSON round-tripping for dataclass-based networks;
+- native typed MessagePack persistence and explicit legacy JSON interchange;
 - basic debugging plots and Plotly-based 3D visualization.
 
 ## Installation

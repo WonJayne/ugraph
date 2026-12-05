@@ -23,3 +23,8 @@ jobs:
         shell: bash
         env:
           PYTHONPATH: src
+      - name: Resolve release lock
+        if: matrix.python == '3.12'
+        run: |
+          pipx run --spec poetry==2.1.3 poetry lock
+          git diff -- poetry.lock
