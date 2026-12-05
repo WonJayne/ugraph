@@ -1,0 +1,42 @@
+name: Release ugraph 0.90.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish.yml']
+permissions: {}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          test "$(pipx run --spec poetry==2.1.3 poetry version -s)" = 0.90.0
+          pipx run --spec poetry==2.1.3 poetry build
+          pip install '.[plotting]' pytest lxml
+          PYTHONPATH=src python -m pytest -q src/test_ugraph
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ugraph-0.90.0
+          path: dist/*
+      - run: gh release create v0.90.0 dist/* --target "$GITHUB_SHA" --title "ugraph 0.90.0" --notes "Typed MessagePack persistence via write/read and to_bytes/from_bytes. Explicit legacy JSON APIs remain available."
+        env:
+          GH_TOKEN: ${{ github.token }}
+  publish:
+    needs: release
+    environment: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ugraph-0.90.0
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}

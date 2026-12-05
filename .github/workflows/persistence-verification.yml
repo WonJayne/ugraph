@@ -32,5 +32,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.python == '3.12'
         with:
-          name: ugraph-0.11.0-dist
+          name: ugraph-dist
           path: dist/*
