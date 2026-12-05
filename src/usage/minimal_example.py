@@ -79,8 +79,8 @@ if __name__ == "__main__":
     # if you want to debug your plot, you can use the following line to save the plot to a file
     example_network.debug_plot("example_network.png")
     # You can also store and load the network to/from a file
-    example_network.write_json(Path("example.ExampleNetwork.json"))
-    example_network = ExampleNetwork.read_json(Path("example.ExampleNetwork.json"))
+    example_network.write(Path("example.msgpack"))
+    example_network = ExampleNetwork.read(Path("example.msgpack"))
     print(example_network.all_nodes, example_network.all_links)
 
     # Bonus, if you want to plot the network in 3D

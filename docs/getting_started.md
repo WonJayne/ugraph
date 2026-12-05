@@ -65,7 +65,25 @@ class EventActivityNetwork(
 
 This keeps generic graph mechanics in `ugraph` and domain semantics in the consuming package.
 
-## JSON round-tripping
+## Native persistence (0.11)
+
+```python
+network.write("network.msgpack")
+loaded = EventActivityNetwork.read("network.msgpack")
+loaded = EventActivityNetwork.from_bytes(network.to_bytes())
+```
+
+Use the concrete network class when reading. Node and link fields follow their declared
+types. Extra igraph attributes use MessagePack values (arrays decode as lists).
+Declare extra typed graph attributes on the concrete class, e.g.
+`graph_attribute_types = {"resources": list[Resource]}`. These values are converted using
+their declared type on read. The equivalent `vertex_attribute_types` and `edge_attribute_types` declarations describe whole columns, e.g. `{"location": list[ThreeDCoordinates]}`.
+Pass an optional msgspec `enc_hook=` to `write` or `to_bytes`, and `dec_hook=` to `read` or `from_bytes` for custom field types. The decoder hook also applies to explicitly typed extra attributes.
+For a one-time migration of a trusted existing asset, use
+`EventActivityNetwork.read_json(old_path).write(new_path)`. Native reads always expect
+MessagePack, independently of the filename.
+
+## Explicit legacy JSON
 
 Dataclass-based networks can be written and reconstructed with their concrete node, link, and
 network types:

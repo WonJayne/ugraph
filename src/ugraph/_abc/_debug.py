@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any
 
 import igraph as ig
-import plotly.graph_objects as go
 
 
 def _get_layout(graph: ig.Graph, weights: Sequence[float] | None = None) -> ig.Layout:
@@ -32,6 +31,8 @@ def debug_plot(
             file_name if file_name is not None else "debug.jpg"
         )
     except AttributeError:
+        import plotly.graph_objects as go
+
         # fallback to a simple plotly based plot if cairo is unavailable
         warnings.warn("pycairo is missing; falling back to plotly for debug plot output")
 

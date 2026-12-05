@@ -1,0 +1,36 @@
+name: Persistence verification
+on:
+  pull_request:
+    paths:
+      - 'src/ugraph/_abc/_immutablenetwork.py'
+      - 'benchmarks/persistence.py'
+jobs:
+  persistence:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install . && python -c 'import ugraph'
+      - run: pip install '.[plotting]' lxml pytest
+      - run: python -m pytest -q src/test_ugraph
+        env:
+          PYTHONPATH: src
+      - run: python benchmarks/persistence.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          PYTHONPATH: src
+      - name: Build release distributions
+        if: matrix.python == '3.12'
+        run: |
+          pipx run --spec poetry==2.1.3 poetry check --lock
+          pipx run --spec poetry==2.1.3 poetry build
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: ugraph-0.11.0-dist
+          path: dist/*

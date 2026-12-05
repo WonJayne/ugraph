@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import json
 import warnings
+from functools import lru_cache
 from abc import ABC
-from collections.abc import Iterable
-from dataclasses import asdict, dataclass, is_dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from types import UnionType
-from typing import Any, Generic, Iterator, Literal, NewType, Type, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Generic, Iterator, Literal, NewType, Type, TypeVar, get_args, get_origin
 
 import igraph
+import msgspec
 
 from ._debug import debug_plot
 from ._link import EndNodeIdPair, LinkABC, LinkTypeT
@@ -35,6 +36,9 @@ assert LINK_ATTRIBUTE_KEY == "link"  # must be "link"
 
 @dataclass(init=False, frozen=True, eq=False)
 class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
+    graph_attribute_types: ClassVar[dict[str, type]] = {}
+    vertex_attribute_types: ClassVar[dict[str, type]] = {}
+    edge_attribute_types: ClassVar[dict[str, type]] = {}
     _underlying_digraph: igraph.Graph
 
     def __init__(self, _underlying_digraph: igraph.Graph) -> None:
@@ -261,6 +265,43 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
     def debug_plot(self, file_name: Path | str | None = None, with_labels: bool = True, **kwargs: Any) -> None:
         debug_plot(self._underlying_digraph, with_labels, file_name, **kwargs)
 
+    def to_bytes(self, *, enc_hook: Callable[[Any], Any] | None = None) -> bytes:
+        graph = self._underlying_digraph
+        return msgspec.msgpack.encode(_GraphRecord(
+            self.all_nodes, self.all_links, graph.get_edgelist(),
+            {key: graph[key] for key in graph.attributes()},
+            {key: graph.vs[key] for key in graph.vertex_attributes() if key != NODE_ATTRIBUTE_KEY},
+            {key: graph.es[key] for key in graph.edge_attributes() if key != LINK_ATTRIBUTE_KEY},
+        ), enc_hook=enc_hook)
+
+    @classmethod
+    def from_bytes(cls: Type[Self], data: bytes, *, dec_hook: Callable[[type, Any], Any] | None = None) -> Self:
+        decoder = _decoder(cls) if dec_hook is None else msgspec.msgpack.Decoder(_record_type(cls), dec_hook=dec_hook)
+        record = decoder.decode(data)
+        vertices, edges = record.vertices, record.edges
+        for values, schema in ((record.attributes, cls.graph_attribute_types),
+                               (vertices, cls.vertex_attribute_types), (edges, cls.edge_attribute_types)):
+            for key in values.keys() & schema.keys():
+                values[key] = msgspec.convert(values[key], schema[key], dec_hook=dec_hook)
+        n, m = len(record.nodes), len(record.links)
+        if len(record.topology) != m or any(len(col) != n for col in vertices.values()) or any(
+            len(col) != m for col in edges.values()
+        ):
+            raise ValueError("Inconsistent graph column lengths")
+        if any(min(pair) < 0 or max(pair) >= n for pair in record.topology):
+            raise ValueError("Edge endpoint outside vertex table")
+        vertices[NODE_ATTRIBUTE_KEY] = record.nodes
+        edges[LINK_ATTRIBUTE_KEY] = record.links
+        return cls(igraph.Graph(n, record.topology, directed=True, graph_attrs=record.attributes,
+                                vertex_attrs=vertices, edge_attrs=edges))
+
+    def write(self, path: Path | str, *, enc_hook: Callable[[Any], Any] | None = None) -> None:
+        Path(path).write_bytes(self.to_bytes(enc_hook=enc_hook))
+
+    @classmethod
+    def read(cls: Type[Self], path: Path | str, *, dec_hook: Callable[[type, Any], Any] | None = None) -> Self:
+        return cls.from_bytes(Path(path).read_bytes(), dec_hook=dec_hook)
+
     def write_json(self, path: Path | str) -> None:
         assert str(path).endswith(
             f"{self.__class__.__name__}.json"
@@ -275,6 +316,40 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
             return json.load(file, cls=ImmutableNetworkDecoder)
 
 
+class _GraphRecord(msgspec.Struct, Generic[NodeT, LinkT], array_like=True):
+    nodes: list[NodeT]
+    links: list[LinkT]
+    topology: list[tuple[int, int]]
+    attributes: dict[str, Any]
+    vertices: dict[str, list[Any]]
+    edges: dict[str, list[Any]]
+
+
+@lru_cache(maxsize=None)
+def _record_type(cls: type) -> type:
+    def resolve(base: type, bindings: dict) -> tuple | None:
+        if base is ImmutableNetworkABC:
+            return tuple(bindings.get(t, t) for t in (NodeT, LinkT))
+        for parent in base.__dict__.get("__orig_bases__", base.__bases__):
+            origin = get_origin(parent) or parent
+            if isinstance(origin, type) and issubclass(origin, ImmutableNetworkABC):
+                args = [bindings.get(arg, arg) for arg in get_args(parent)]
+                result = resolve(origin, dict(zip(getattr(origin, "__parameters__", ()), args)))
+                if result is not None:
+                    return result
+        return None
+
+    types = resolve(cls, {})
+    if types is None or any(isinstance(t, TypeVar) for t in types):
+        raise TypeError(f"{cls.__name__} must declare concrete node and link types")
+    return _GraphRecord[types]
+
+
+@lru_cache(maxsize=None)
+def _decoder(cls: type) -> msgspec.msgpack.Decoder:
+    return msgspec.msgpack.Decoder(_record_type(cls))
+
+
 class ImmutableNetworkEncoder(json.JSONEncoder):
     def default(self, o: Any) -> Any:
         if isinstance(o, igraph.Graph):
@@ -286,7 +361,7 @@ class ImmutableNetworkEncoder(json.JSONEncoder):
             data["__class__"] = f"{o.__class__.__module__}.{o.__class__.__name__}"
             return data
         if isinstance(o, ImmutableNetworkABC):
-            data = asdict(o)
+            data = {field.name: getattr(o, field.name) for field in fields(o)}
             data["__class__"] = f"{o.__class__.__module__}.{o.__class__.__name__}"
             return data
         if isinstance(o, set | frozenset):
@@ -310,55 +385,11 @@ class ImmutableNetworkDecoder(json.JSONDecoder):
             module_name, class_name = class_name.rsplit(".", 1)
             module = __import__(module_name, fromlist=[class_name])
             cls = getattr(module, class_name)
-            return _dataclass_from_dict(cls, dct)
+            if issubclass(cls, ImmutableNetworkABC):
+                return cls(**dct)
+            return msgspec.convert(dct, cls, strict=False)
 
         return dct
-
-
-def _dataclass_from_dict(cls: type, data: dict[str, Any | None] | Any) -> Any:
-    # handle type unions
-    if get_origin(cls) is Union or get_origin(cls) is UnionType:
-        for arg in get_args(cls):
-            try:
-                return _dataclass_from_dict(arg, data)
-            except Exception:  # pylint: disable=broad-except
-                pass
-        raise ValueError(f"Could not convert {data} to any of {get_args(cls)}")
-
-    # handle types defined with NewType
-    if hasattr(cls, "__supertype__"):
-        supertype = cls.__supertype__
-        return cls(_dataclass_from_dict(supertype, data))
-
-    # handle Literal types
-    if get_origin(cls) is Literal:
-        if data in get_args(cls):
-            return data  # Valid literal value
-        raise ValueError(f"Value {data} is not a valid Literal for {cls}")
-
-    # handle non dataclass types
-    if not is_dataclass(cls):
-        if isinstance(data, igraph.Graph) or data is None:
-            return data
-        return cls(data)
-
-    field_types = get_type_hints(cls)
-    result = {}
-    for _type in field_types:
-        if _type not in data:
-            continue
-        # catch ellipsis type hints
-        args = get_args(field_types[_type])
-        if len(args) > 0 and args[-1] is Ellipsis:
-            # This is a variadic tuple, convert each list item into the appropriate type
-            elem_type = args[0]  # The type of the tuple's elements
-            result[_type] = tuple(_dataclass_from_dict(elem_type, item) for item in data[_type])  # type: ignore
-        else:
-            # Handle non-ellipsis types normally
-            result[_type] = (
-                _dataclass_from_dict(field_types[_type], data[_type]) if _type in data else None  # type: ignore
-            )
-    return cls(**result)
 
 
 def _serialize_igraph(graph: igraph.Graph) -> dict[str, Any]:
