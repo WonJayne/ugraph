@@ -70,3 +70,18 @@ class TestUgraphSerializer(unittest.TestCase):
         pos, neg, nan, absent = restored["limits"]
         self.assertEqual((pos, neg, absent), (math.inf, -math.inf, None))
         self.assertTrue(math.isnan(nan))
+
+    def test_isolate_and_typed_graph_attribute(self):
+        from usage.minimal_example import ExampleNetwork, create_example_network
+        from ugraph import ThreeDCoordinates
+
+        class TypedNetwork(ExampleNetwork):
+            graph_attribute_types = {"locations": list[ThreeDCoordinates]}
+
+        graph = create_example_network()
+        graph.delete_links([0])
+        graph.underlying_digraph["locations"] = [graph.all_nodes[0].coordinates]
+        loaded = TypedNetwork.from_bytes(graph.to_bytes())
+        self.assertEqual(loaded.node_ids, graph.node_ids)
+        self.assertEqual(loaded.l_count, 0)
+        self.assertEqual(loaded.underlying_digraph["locations"], [graph.all_nodes[0].coordinates])

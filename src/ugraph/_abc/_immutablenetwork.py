@@ -5,10 +5,9 @@ import warnings
 from functools import lru_cache
 from abc import ABC
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from types import UnionType
-from typing import Any, Generic, Iterator, Literal, NewType, Type, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Generic, Iterator, Literal, NewType, Type, TypeVar, get_args, get_origin
 
 import igraph
 import msgspec
@@ -37,6 +36,7 @@ assert LINK_ATTRIBUTE_KEY == "link"  # must be "link"
 
 @dataclass(init=False, frozen=True, eq=False)
 class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
+    graph_attribute_types: ClassVar[dict[str, type]] = {}
     _underlying_digraph: igraph.Graph
 
     def __init__(self, _underlying_digraph: igraph.Graph) -> None:
@@ -275,6 +275,9 @@ class ImmutableNetworkABC(Generic[NodeT, LinkT, NodeTypeT, LinkTypeT], ABC):
     @classmethod
     def from_bytes(cls: Type[Self], data: bytes) -> Self:
         record = _decoder(cls).decode(data)
+        for key, annotation in cls.graph_attribute_types.items():
+            if key in record.attributes:
+                record.attributes[key] = msgspec.convert(record.attributes[key], annotation)
         vertices, edges = record.vertices, record.edges
         n, m = len(record.nodes), len(record.links)
         if len(record.topology) != m or any(len(col) != n for col in vertices.values()) or any(
@@ -349,7 +352,7 @@ class ImmutableNetworkEncoder(json.JSONEncoder):
             data["__class__"] = f"{o.__class__.__module__}.{o.__class__.__name__}"
             return data
         if isinstance(o, ImmutableNetworkABC):
-            data = asdict(o)
+            data = {field.name: getattr(o, field.name) for field in fields(o)}
             data["__class__"] = f"{o.__class__.__module__}.{o.__class__.__name__}"
             return data
         if isinstance(o, set | frozenset):
@@ -373,55 +376,11 @@ class ImmutableNetworkDecoder(json.JSONDecoder):
             module_name, class_name = class_name.rsplit(".", 1)
             module = __import__(module_name, fromlist=[class_name])
             cls = getattr(module, class_name)
-            return _dataclass_from_dict(cls, dct)
+            if issubclass(cls, ImmutableNetworkABC):
+                return cls(**dct)
+            return msgspec.convert(dct, cls, strict=False)
 
         return dct
-
-
-def _dataclass_from_dict(cls: type, data: dict[str, Any | None] | Any) -> Any:
-    # handle type unions
-    if get_origin(cls) is Union or get_origin(cls) is UnionType:
-        for arg in get_args(cls):
-            try:
-                return _dataclass_from_dict(arg, data)
-            except Exception:  # pylint: disable=broad-except
-                pass
-        raise ValueError(f"Could not convert {data} to any of {get_args(cls)}")
-
-    # handle types defined with NewType
-    if hasattr(cls, "__supertype__"):
-        supertype = cls.__supertype__
-        return cls(_dataclass_from_dict(supertype, data))
-
-    # handle Literal types
-    if get_origin(cls) is Literal:
-        if data in get_args(cls):
-            return data  # Valid literal value
-        raise ValueError(f"Value {data} is not a valid Literal for {cls}")
-
-    # handle non dataclass types
-    if not is_dataclass(cls):
-        if isinstance(data, igraph.Graph) or data is None:
-            return data
-        return cls(data)
-
-    field_types = get_type_hints(cls)
-    result = {}
-    for _type in field_types:
-        if _type not in data:
-            continue
-        # catch ellipsis type hints
-        args = get_args(field_types[_type])
-        if len(args) > 0 and args[-1] is Ellipsis:
-            # This is a variadic tuple, convert each list item into the appropriate type
-            elem_type = args[0]  # The type of the tuple's elements
-            result[_type] = tuple(_dataclass_from_dict(elem_type, item) for item in data[_type])  # type: ignore
-        else:
-            # Handle non-ellipsis types normally
-            result[_type] = (
-                _dataclass_from_dict(field_types[_type], data[_type]) if _type in data else None  # type: ignore
-            )
-    return cls(**result)
 
 
 def _serialize_igraph(graph: igraph.Graph) -> dict[str, Any]:
